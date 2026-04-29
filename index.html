@@ -2,11 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>MsgPack → JSON Tool</title>
+    <title>MsgPack / JSON Tool</title>
 
     <script type="module">
-      import { decodeMulti } from "https://cdn.jsdelivr.net/npm/@msgpack/msgpack/+esm";
-      window.decodeMsgPackMulti = decodeMulti;
+      import {
+        decode,
+        decodeMulti,
+      } from "https://cdn.jsdelivr.net/npm/@msgpack/msgpack/+esm";
+      window.msgpackDecode = decode;
+      window.msgpackDecodeMulti = decodeMulti;
     </script>
 
     <style>
@@ -33,6 +37,7 @@
         background: #2563eb;
         color: white;
         cursor: pointer;
+        margin-top: 10px;
       }
       pre {
         background: #020617;
@@ -41,15 +46,29 @@
         overflow: auto;
         max-height: 400px;
       }
+      .controls {
+        margin: 10px 0;
+      }
+      label {
+        margin-right: 15px;
+      }
     </style>
   </head>
   <body>
-    <h2>MsgPack → JSON Tool</h2>
+    <h2>MsgPack / JSON Tool</h2>
 
     <textarea
       id="curlInput"
       placeholder="Paste your curl command here..."
     ></textarea>
+
+    <div class="controls">
+      <label>
+        <input type="checkbox" id="msgpackCheck" checked /> MsgPack
+      </label>
+      <label> <input type="checkbox" id="streamCheck" checked /> Stream </label>
+    </div>
+
     <button onclick="run()">Send Request</button>
 
     <h3>Response</h3>
@@ -73,6 +92,9 @@
         const curl = document.getElementById("curlInput").value;
         const output = document.getElementById("output");
 
+        const useMsgPack = document.getElementById("msgpackCheck").checked;
+        const useStream = document.getElementById("streamCheck").checked;
+
         const { url, headers } = parseCurl(curl);
 
         if (!url) {
@@ -80,36 +102,82 @@
           return;
         }
 
-        if (!window.decodeMsgPackMulti) {
-          output.textContent = "MsgPack module not loaded";
-          return;
-        }
-
         try {
           const response = await fetch(url, { headers });
 
-          const reader = response.body.getReader();
-          let chunks = [];
+          // ---------------- STREAM MODE ----------------
+          if (useStream) {
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
 
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            chunks.push(value);
+            let chunks = [];
+            let textBuffer = "";
+
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+
+              if (useMsgPack) {
+                chunks.push(value);
+              } else {
+                textBuffer += decoder.decode(value, { stream: true });
+              }
+            }
+
+            if (useMsgPack) {
+              const merged = mergeChunks(chunks);
+
+              try {
+                const results = [];
+                for (const obj of window.msgpackDecodeMulti(merged)) {
+                  results.push(obj);
+                }
+                output.textContent = JSON.stringify(
+                  results.length === 1 ? results[0] : results,
+                  null,
+                  2
+                );
+              } catch (e) {
+                output.textContent = "MsgPack decode error: " + e.message;
+              }
+            } else {
+              try {
+                const json = JSON.parse(textBuffer);
+                output.textContent = JSON.stringify(json, null, 2);
+              } catch {
+                output.textContent = textBuffer;
+              }
+            }
+
+            // ---------------- NON-STREAM MODE ----------------
+          } else {
+            if (useMsgPack) {
+              const buf = new Uint8Array(await response.arrayBuffer());
+
+              try {
+                const results = [];
+                for (const obj of window.msgpackDecodeMulti(buf)) {
+                  results.push(obj);
+                }
+                output.textContent = JSON.stringify(
+                  results.length === 1 ? results[0] : results,
+                  null,
+                  2
+                );
+              } catch (e) {
+                output.textContent = "MsgPack decode error: " + e.message;
+              }
+            } else {
+              const text = await response.text();
+
+              try {
+                const json = JSON.parse(text);
+                output.textContent = JSON.stringify(json, null, 2);
+              } catch {
+                output.textContent = text;
+              }
+            }
           }
-
-          const merged = mergeChunks(chunks);
-
-          // FIX: handle multiple msgpack objects (streaming responses)
-          const results = [];
-          for (const obj of window.decodeMsgPackMulti(merged)) {
-            results.push(obj);
-          }
-
-          output.textContent = JSON.stringify(
-            results.length === 1 ? results[0] : results,
-            null,
-            2
-          );
         } catch (err) {
           output.textContent = "Error: " + err.message;
         }
